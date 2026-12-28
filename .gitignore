@@ -1,0 +1,12 @@
+/target/
+/release/
+*.log
+*.pdb
+*.exe
+*.db
+*.db-*
+settings.json
+RoExtract-config.json
+RoExtract-system.json
+.env
+.vs/
