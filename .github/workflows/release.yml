@@ -1,0 +1,87 @@
+name: Windows release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Determine release version
+        id: version
+        shell: pwsh
+        run: |
+          $base = [version](Get-Content VERSION -Raw).Trim()
+          $bump = git log -1 --format=%H -- VERSION
+          if (!$bump -or $base.Build -lt 0 -or $base.Revision -ge 0) { throw "Expected a three-part VERSION" }
+          $changes = git rev-list --count --first-parent "$bump..HEAD"
+          if ($LASTEXITCODE) { throw "Unable to count commits" }
+          $version = "$($base.Major).$($base.Minor).$($base.Build + [int]$changes)"
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $inno = Join-Path $env:RUNNER_TEMP 'inno.exe'
+          $dir = Join-Path $env:RUNNER_TEMP 'InnoSetup7'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $inno
+          if ((Get-FileHash $inno).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') { throw "Wrong Inno Setup checksum" }
+          $setup = Start-Process -FilePath $inno -WindowStyle Hidden -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=""$dir""" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Inno Setup install failed" }
+          & "$dir\ISCC.exe" /Qp "/DVersion=$env:APP_VERSION" installer.iss
+          if ($LASTEXITCODE) { throw "Installer compile failed" }
+          $product = (Get-Item "release\Roblox-Cache-Extractor-Setup-x64.exe").VersionInfo.ProductVersion
+          if ($product.Trim() -ne "$env:APP_VERSION.0") { throw "Unexpected installer version $product" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: release/Roblox-Cache-Extractor-Setup-x64.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: "Merrick's RoExtract v${{ needs.build.outputs.version }}"
+          files: Roblox-Cache-Extractor-Setup-x64.exe
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          make_latest: true

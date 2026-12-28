@@ -2,6 +2,12 @@
 
 A Windows desktop app for browsing and exporting local Roblox cache files. It reads the HTTP cache, the SQLite database and the rbx-storage directory. You can change those paths in **Settings**.
 
+[Download the latest Windows x64 installer](https://github.com/MerrickBro/Roblox-Cache-Extractor/releases/latest/download/Roblox-Cache-Extractor-Setup-x64.exe)
+
+## Updates
+
+In **Settings** or **About**, choose **Auto** (installed copies), **Notify** or **Off**. Installed copies check this repository for stable releases every three hours by default. Auto verifies the installer against GitHub’s SHA-256 digest and installs it when you exit. **Install now** reopens the app after updating. **Check now** also works with automatic checks off. Portable copies offer a download link and never silently run an installer.
+
 ## Preview files
 
 Select a row with **Preview** enabled to open a resizable pane on the right. Switching files or tabs stops playback.
@@ -35,6 +41,8 @@ cargo build --locked --release
 ```
 
 The portable executable is `target\release\RoExtract.exe`. To package it, run `ISCC.exe installer.iss` with Inno Setup 7. The per-user installer appears in `release\`. Model-Viewer is optional and installed separately.
+
+On pushes to `main`, GitHub Actions tests, builds and publishes the installer. The patch number increments with each first-parent commit since `VERSION` was changed. To start a new version series, set that file to a higher three-part version. Set `APP_VERSION` and pass the same value to ISCC via `/DVersion=...` to reproduce a release locally.
 
 ## Credits and support
 

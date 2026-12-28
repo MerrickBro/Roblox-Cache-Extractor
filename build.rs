@@ -4,19 +4,30 @@ use {
 };
 
 fn main() -> io::Result<()> {
+    println!("cargo:rerun-if-env-changed=APP_VERSION");
+    println!("cargo:rerun-if-changed=VERSION");
+    let version =
+        env::var("APP_VERSION").unwrap_or_else(|_| include_str!("VERSION").trim().to_owned());
+    let parts: Vec<u16> = version
+        .split('.')
+        .map(|v| v.parse().expect("Invalid version"))
+        .collect();
+    assert_eq!(parts.len(), 3);
+    let numeric = parts
+        .iter()
+        .fold(0_u64, |n, part| (n << 16) | u64::from(*part))
+        << 16;
+    println!("cargo:rustc-env=APP_VERSION={version}");
     // Apply file info on windows
     if env::var_os("CARGO_CFG_WINDOWS").is_some() {
         let mut res = WindowsResource::new();
 
         // Descriptions
         res.set("CompanyName", "MerrickBro");
-        res.set("FileVersion", "1.0.7.1");
-        res.set("ProductVersion", "1.0.7.1");
-        res.set_version_info(winresource::VersionInfo::FILEVERSION, 0x0001_0000_0007_0001);
-        res.set_version_info(
-            winresource::VersionInfo::PRODUCTVERSION,
-            0x0001_0000_0007_0001,
-        );
+        res.set("FileVersion", &version);
+        res.set("ProductVersion", &version);
+        res.set_version_info(winresource::VersionInfo::FILEVERSION, numeric);
+        res.set_version_info(winresource::VersionInfo::PRODUCTVERSION, numeric);
         res.set("FileDescription", "Merrick's RoExtract");
         res.set("OriginalFilename", "Merrick's RoExtract.exe");
         res.set("InternalName", "MerrickRoExtract");

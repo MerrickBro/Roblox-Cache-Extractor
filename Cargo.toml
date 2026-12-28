@@ -1,9 +1,11 @@
 [package]
 name = "RoExtract"
-version = "1.0.7"
+version = "1.0.8"
 edition = "2021"
 
 [dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"] }
+sha2 = "0.10"
 raw-window-handle = "0.6.2"
 rodio = { version = "0.21.1", default-features = false, features = ["playback", "vorbis", "mp3", "wav"] }
 chrono = { features = ["clock"], default-features = false, version = "0.4.41" }

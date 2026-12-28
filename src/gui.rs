@@ -19,8 +19,9 @@ mod model_preview;
 mod preview;
 mod settings;
 mod terminal;
+mod updates;
 
-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ".1"); // Get version for use in the title bar
+const VERSION: &str = env!("APP_VERSION"); // Get version for use in the title bar
 const COMPILE_DATE: &str = env!("COMPILE_DATE");
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
 const CONTRIBUTORS: [&str; 7] = [
@@ -52,6 +53,7 @@ pub static IMAGES: LazyLock<Mutex<HashMap<String, TextureHandle>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct TabViewer<'a> {
+    updates: &'a mut updates::Updates,
     locale: &'a mut FluentBundle<Arc<FluentResource>>,
     file_list_ui: &'a mut file_list::FileListUi,
 }
@@ -112,6 +114,7 @@ impl TabViewer<'_> {
             // This is only shown in the settings tab
 
             ui.heading("CACHE SOURCES");
+            self.updates.ui(ui);
             settings::cache_dir_management(ui, self.locale);
             settings::sql_db_management(ui, self.locale);
             settings::rbx_storage_dir_management(ui, self.locale);
@@ -193,9 +196,6 @@ impl TabViewer<'_> {
                         "https://github.com/AeEn123/RoExtract",
                     );
                     ui.label("Terminal font  //  3270 by Ricardo Banffy and contributors");
-                    ui.label(
-                        "Manual updates only. Install a newer Merrick's RoExtract build to update.",
-                    );
 
                     let mut args = fluent_bundle::FluentArgs::new();
                     args.set("version", VERSION);
@@ -216,6 +216,7 @@ impl TabViewer<'_> {
 
             ui.separator();
 
+            self.updates.ui(ui);
             ui.collapsing("Software and font licenses", |ui| {
                 ui.label(include_str!("../LICENSE"));
                 ui.separator();
@@ -348,6 +349,7 @@ const TABS: [&str; 8] = [
     "about",
 ];
 struct MyApp {
+    updates: updates::Updates,
     active: usize,
     locale: FluentBundle<Arc<FluentResource>>,
     file_list_ui: file_list::FileListUi,
@@ -365,11 +367,17 @@ impl MyApp {
             active: TABS.iter().position(|name| *name == tab).unwrap_or(2),
             locale: locale::get_locale(None),
             file_list_ui: files,
+            updates: updates::Updates::new(),
         }
     }
 }
 impl eframe::App for MyApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.updates.on_exit();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.updates.tick(ctx);
         let busy = logic::task_running();
         let old = self.active;
         if !busy && ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt) {
@@ -421,6 +429,18 @@ impl eframe::App for MyApp {
                         });
                     });
             });
+            if let Some(tag) = self.updates.notice() {
+                if !matches!(TABS[self.active], "settings" | "about")
+                    && ui
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new(format!("Update {tag}  //  Details")),
+                        )
+                        .clicked()
+                {
+                    self.active = TABS.iter().position(|t| *t == "about").unwrap();
+                }
+            }
             if old != self.active {
                 self.file_list_ui.preview.leave();
                 config::set_config_value("tab", TABS[self.active].into());
@@ -431,6 +451,7 @@ impl eframe::App for MyApp {
             ui.add_space(2.);
             let mut tab = TABS[self.active].to_owned();
             let mut viewer = TabViewer {
+                updates: &mut self.updates,
                 locale: &mut self.locale,
                 file_list_ui: &mut self.file_list_ui,
             };
