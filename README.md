@@ -6,6 +6,8 @@ A Windows desktop app for browsing and exporting local Roblox cache files. It re
 
 ## Updates
 
+Click the version in the header or **About** to check GitHub and download a newer installer. This works even when scheduled checks are off and leaves your update preference unchanged. **What's new** opens the release notes. Portable copies show a direct download link.
+
 In **Settings** or **About**, choose **Auto** (installed copies), **Notify** or **Off**. Installed copies check this repository for stable releases every three hours by default. Auto verifies the installer against GitHub’s SHA-256 digest and installs it when you exit. **Install now** reopens the app after updating. **Check now** also works with automatic checks off. Portable copies offer a download link and never silently run an installer.
 
 ## Preview files

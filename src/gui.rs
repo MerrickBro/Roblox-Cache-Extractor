@@ -113,8 +113,8 @@ impl TabViewer<'_> {
         } else if tab == "settings" {
             // This is only shown in the settings tab
 
-            ui.heading("CACHE SOURCES");
             self.updates.ui(ui);
+            ui.heading("CACHE SOURCES");
             settings::cache_dir_management(ui, self.locale);
             settings::sql_db_management(ui, self.locale);
             settings::rbx_storage_dir_management(ui, self.locale);
@@ -202,7 +202,13 @@ impl TabViewer<'_> {
                     args.set("date", COMPILE_DATE);
 
                     ui.horizontal(|ui| {
-                        ui.label(locale::get_message(self.locale, "version", Some(&args)));
+                        if ui
+                            .link(locale::get_message(self.locale, "version", Some(&args)))
+                            .on_hover_text(self.updates.hint())
+                            .clicked()
+                        {
+                            self.updates.version_click(ui.ctx());
+                        }
                         ui.label("|");
                         ui.hyperlink_to(
                             "GitHub",
@@ -397,7 +403,11 @@ impl eframe::App for MyApp {
             .outer_margin(egui::Margin::same(7))
             .stroke(egui::Stroke::new(1.0_f32, color));
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            terminal::header(ui);
+            let version_clicked = terminal::header(ui, !busy, self.updates.hint()).clicked();
+            if version_clicked {
+                self.active = TABS.iter().position(|t| *t == "about").unwrap();
+                self.updates.version_click(ctx);
+            }
             terminal::rule(ui);
             ui.add_enabled_ui(!busy, |ui| {
                 egui::ScrollArea::horizontal()
@@ -462,12 +472,15 @@ impl eframe::App for MyApp {
                 |ui| {
                     ui.set_min_height(height);
                     if tab == "settings" || tab == "about" {
-                        egui::ScrollArea::vertical()
+                        let mut scroll = egui::ScrollArea::vertical()
                             .id_salt(&tab)
-                            .auto_shrink(false)
-                            .show(ui, |ui| {
-                                ui.add_enabled_ui(!busy, |ui| viewer.ui(ui, &mut tab));
-                            });
+                            .auto_shrink(false);
+                        if version_clicked {
+                            scroll = scroll.vertical_scroll_offset(0.);
+                        }
+                        scroll.show(ui, |ui| {
+                            ui.add_enabled_ui(!busy, |ui| viewer.ui(ui, &mut tab));
+                        });
                     } else {
                         viewer.ui(ui, &mut tab);
                     }

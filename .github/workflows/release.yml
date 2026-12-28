@@ -24,6 +24,7 @@ jobs:
       CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
     outputs:
       version: ${{ steps.version.outputs.version }}
+      summary: ${{ steps.version.outputs.summary }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,6 +42,7 @@ jobs:
           $version = "$($base.Major).$($base.Minor).$($base.Build + [int]$changes)"
           "APP_VERSION=$version" >> $env:GITHUB_ENV
           "version=$version" >> $env:GITHUB_OUTPUT
+          "summary=$(git log -1 --format=%s)" >> $env:GITHUB_OUTPUT
       - run: rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release --locked
@@ -84,4 +86,5 @@ jobs:
           files: Roblox-Cache-Extractor-Setup-x64.exe
           fail_on_unmatched_files: true
           generate_release_notes: true
+          body: ${{ needs.build.outputs.summary }}
           make_latest: true

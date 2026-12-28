@@ -221,6 +221,7 @@ pub struct Updates {
     worker: Option<Receiver<Result<Event>>>,
     asset: Option<Asset>,
     ready: Option<Vec<u8>>,
+    requested_download: bool,
     reopen: bool,
     status: String,
 }
@@ -256,6 +257,7 @@ impl Updates {
             worker: None,
             asset: None,
             ready: None,
+            requested_download: false,
             reopen: false,
             status: String::new(),
         }
@@ -271,7 +273,39 @@ impl Updates {
         });
     }
 
+    pub fn hint(&self) -> &'static str {
+        if self.ready.is_some() || (self.worker.is_some() && self.asset.is_some()) {
+            "View update status"
+        } else if self.installed {
+            "Check for updates and download a newer installer"
+        } else {
+            "Check for updates"
+        }
+    }
+
+    pub fn version_click(&mut self, ctx: &egui::Context) {
+        if self.ready.is_some() {
+            return;
+        }
+        // A click during the scheduled check joins that request. It never requests a restart.
+        if self.worker.is_some() {
+            if self.asset.is_none() {
+                self.requested_download = self.installed;
+            }
+            return;
+        }
+        if self.installed && self.asset.is_some() {
+            self.fetch(ctx);
+        } else {
+            self.requested_download = self.installed;
+            self.check(ctx);
+        }
+    }
+
     fn check(&mut self, ctx: &egui::Context) {
+        if self.worker.is_some() || self.ready.is_some() {
+            return;
+        }
         self.status = "Checking GitHub…".into();
         self.asset = None;
         self.checked = now();
@@ -293,11 +327,12 @@ impl Updates {
                 Err(_) => Err("Update check interrupted"),
             };
             self.worker = None;
+            let requested = std::mem::take(&mut self.requested_download);
             match result {
                 Ok(Event::Checked(Some(asset))) => {
                     self.status = format!("{} available", asset.tag);
                     self.asset = Some(asset);
-                    if self.mode == "auto" {
+                    if self.installed && (self.mode == "auto" || requested) {
                         self.fetch(ctx);
                     }
                 }
@@ -308,12 +343,12 @@ impl Updates {
                 }
                 Ok(Event::Downloaded(data)) => {
                     self.ready = Some(data);
+                    let tag = self.asset.as_ref().map_or("", |a| a.tag.as_str());
                     self.status = if self.mode == "auto" {
-                        "Verified • installs on exit"
+                        format!("{tag} verified. Installs on exit.")
                     } else {
-                        "Verified"
-                    }
-                    .into();
+                        format!("{tag} verified. Choose Install now when ready.")
+                    };
                     if self.reopen && !crate::logic::task_running() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     } else {
@@ -344,7 +379,14 @@ impl Updates {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Updates");
+        ui.horizontal(|ui| {
+            ui.heading("Updates");
+            let tag = self
+                .asset
+                .as_ref()
+                .map_or_else(|| format!("v{VERSION}"), |a| a.tag.clone());
+            ui.hyperlink_to("What's new", format!("{RELEASES}/tag/{tag}"));
+        });
         ui.add_enabled_ui(self.worker.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (id, label) in [("auto", "Auto"), ("notify", "Notify"), ("off", "Off")] {
@@ -382,10 +424,7 @@ impl Updates {
                             }
                         }
                     } else {
-                        ui.hyperlink_to(
-                            "Download release",
-                            format!("{RELEASES}/tag/{}", asset.tag),
-                        );
+                        ui.hyperlink_to("Download installer", &asset.url);
                     }
                 }
             });
@@ -416,6 +455,39 @@ impl Updates {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn version_click_joins_check_without_changing_mode_or_restarting() {
+        let ctx = egui::Context::default();
+        for installed in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            let mut updates = Updates {
+                installed,
+                mode: "off".into(),
+                checked: 0,
+                worker: Some(rx),
+                asset: None,
+                ready: None,
+                requested_download: false,
+                reopen: false,
+                status: String::new(),
+            };
+            updates.version_click(&ctx);
+            updates.version_click(&ctx);
+            assert_eq!(updates.requested_download, installed);
+            tx.send(Err("Offline")).unwrap();
+            updates.tick(&ctx);
+            assert_eq!(updates.status, "Offline");
+            assert!(!updates.requested_download);
+            updates.ready = Some(vec![1, 2, 3]);
+            updates.version_click(&ctx);
+            assert!(updates.worker.is_none());
+            assert_eq!(updates.ready, Some(vec![1, 2, 3]));
+            assert_eq!(updates.mode, "off");
+            assert!(!updates.reopen);
+        }
+    }
+
     #[test]
     fn accepts_only_newer_stable_windows_releases() {
         let mut data = json!({"tag_name":"v1.0.10","assets":[{"name":NAME,"size":3,

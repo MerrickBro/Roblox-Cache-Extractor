@@ -122,15 +122,22 @@ pub fn button(ui: &mut Ui, text: &str, active: bool) -> Response {
     }
     ui.add(b)
 }
-pub fn header(ui: &mut Ui) {
+pub fn header(ui: &mut Ui, enabled: bool, hint: &str) -> Response {
     ui.horizontal(|ui| {
         ui.label(RichText::new(">").size(31.).color(accent(ui)));
         ui.label(RichText::new("MERRICK'S ROEXTRACT").size(30.));
         ui.colored_label(muted(ui), " //  LOCAL CACHE");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.colored_label(accent(ui), format!("v{}", super::VERSION));
-        });
-    });
+            let text = RichText::new(format!("v{}", super::VERSION))
+                .color(accent(ui))
+                .underline();
+            ui.add_enabled(enabled, Link::new(text))
+                .on_hover_text(hint)
+                .on_disabled_hover_text("Wait for the current task to finish")
+        })
+        .inner
+    })
+    .inner
 }
 pub fn rule(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.), Sense::hover());
