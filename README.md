@@ -10,6 +10,8 @@ Click the version in the header or **About** to check GitHub and download a newe
 
 In **Settings** or **About**, choose **Auto** (installed copies), **Notify** or **Off**. Installed copies check this repository for stable releases every three hours by default. Auto verifies the installer against GitHub’s SHA-256 digest and installs it when you exit. **Install now** reopens the app after updating. **Check now** also works with automatic checks off. Portable copies offer a download link and never silently run an installer.
 
+The window remembers its size, position and maximized state independently of Asset Downloader. If a monitor is disconnected, the window moves onto an available screen.
+
 ## Browse and export
 
 - **Sort** changes the order in lists and image grids. Choose newest, oldest, name, size, source or favorites first. Click **File name**, **Modified** or **Size** to reverse the order. **Source** groups files by location.

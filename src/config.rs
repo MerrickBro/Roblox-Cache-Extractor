@@ -157,3 +157,17 @@ mod tests {
 pub fn get_favorites() -> std::collections::HashSet<String> {
     serde_json::from_value(CONFIG.lock().unwrap().data["favorites"].clone()).unwrap_or_default()
 }
+
+#[cfg(windows)]
+pub fn window_bounds() -> Option<[i32; 4]> {
+    let config = CONFIG.lock().unwrap();
+    let values = config.data.get("window_bounds")?.as_array()?;
+    if values.len() != 4 {
+        return None;
+    }
+    let mut bounds = [0; 4];
+    for (n, v) in bounds.iter_mut().zip(values) {
+        *n = i32::try_from(v.as_i64()?).ok()?;
+    }
+    Some(bounds)
+}

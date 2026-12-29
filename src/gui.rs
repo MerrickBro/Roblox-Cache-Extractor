@@ -24,6 +24,8 @@ mod shortcuts;
 mod terminal;
 mod texture;
 mod updates;
+#[cfg(windows)]
+mod window_state;
 
 const VERSION: &str = env!("APP_VERSION"); // Get version for use in the title bar
 const COMPILE_DATE: &str = env!("COMPILE_DATE");
@@ -368,6 +370,7 @@ impl MyApp {
         #[cfg(windows)]
         {
             files.preview.parent = model_preview::parent(cc);
+            window_state::restore(files.preview.parent, &cc.egui_ctx);
         }
         Self {
             active: TABS.iter().position(|name| *name == tab).unwrap_or(2),
@@ -379,10 +382,14 @@ impl MyApp {
 }
 impl eframe::App for MyApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(windows)]
+        window_state::remember(self.file_list_ui.preview.parent);
         self.updates.on_exit();
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        window_state::remember(self.file_list_ui.preview.parent);
         appearance::sync(ctx);
         self.updates.tick(ctx);
         let busy = logic::task_running();

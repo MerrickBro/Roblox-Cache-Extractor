@@ -1,7 +1,7 @@
 #define Product "Merrick's RoExtract"
 #define Program "Merrick's RoExtract.exe"
 #ifndef Version
-#define Version "1.0.10"
+#define Version "1.0.11"
 #endif
 
 [Setup]
