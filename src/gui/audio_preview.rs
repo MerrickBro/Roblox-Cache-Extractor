@@ -94,6 +94,7 @@ pub struct Player {
     out: Option<OutputStream>,
     base: f32,
     volume: u32,
+    looping: bool,
     failed: bool,
 }
 impl Default for Player {
@@ -105,6 +106,7 @@ impl Default for Player {
             volume: config::get_config_u64("preview_volume")
                 .unwrap_or(30)
                 .min(100) as u32,
+            looping: config::get_config_bool("loop_audio").unwrap_or(false),
             failed: false,
         }
     }
@@ -179,6 +181,9 @@ impl Player {
         if self.sink.as_ref().is_some_and(|s| s.empty()) {
             self.sink = None;
             self.base = clip.duration;
+            if self.looping && !trigger {
+                self.toggle(clip);
+            }
         }
         let soft = terminal::muted(ui);
         let mint = terminal::accent(ui);
@@ -246,11 +251,14 @@ impl Player {
                 "preview-play"
             };
             if terminal::button(ui, &tr(state), true)
-                .on_hover_text(tr("preview-space"))
+                .on_hover_text(super::shortcuts::label("play"))
                 .clicked()
                 || trigger
             {
                 self.toggle(clip);
+            }
+            if ui.checkbox(&mut self.looping, "Loop").changed() {
+                config::set_config_value("loop_audio", self.looping.into());
             }
             if ui.button(tr("preview-stop")).clicked() {
                 self.stop();

@@ -194,7 +194,7 @@ pub fn clear_cache(locale: &FluentBundle<Arc<FluentResource>>) {
 
 pub fn refresh(
     category: logic::Category,
-    cli_list_mode: bool,
+    results: &mut Vec<logic::AssetInfo>,
     locale: &FluentBundle<Arc<FluentResource>>,
 ) {
     let dir = get_category_cache_directory(category);
@@ -240,14 +240,12 @@ pub fn refresh(
         let result = {
             let headers = &headers;
             let category = &category;
+            let results = &mut *results;
             move || -> std::io::Result<()> {
                 let path = entry?.path();
 
                 if category == &logic::Category::Music {
-                    logic::update_file_list(
-                        create_asset_info_unchecked(&path, *category),
-                        cli_list_mode,
-                    );
+                    results.push(create_asset_info_unchecked(&path, *category));
                 } else {
                     let mut file = fs::File::open(&path)?;
 
@@ -269,7 +267,7 @@ pub fn refresh(
                                 } else {
                                     create_asset_info_unchecked(&path, *category)
                                 };
-                                logic::update_file_list(asset_info, cli_list_mode);
+                                results.push(asset_info);
                                 break; // Stop after the first match so a file isn't listed twice
                             }
                         }

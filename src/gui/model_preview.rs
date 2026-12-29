@@ -23,7 +23,7 @@ use winreg::{enums::*, RegKey};
 const VIEWER: GUID = GUID::from_u128(0x8d0f9c57_3b0e_4e0b_9b53_6a1f7c2e4d90);
 const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{A2E9C6B4-71D3-4C58-9F0E-5B8D1C3E7A46}_is1";
 
-pub fn installed() -> Option<PathBuf> {
+pub fn installed(needs_roblox: bool) -> Option<PathBuf> {
     let dirs = [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
         .into_iter()
         .filter_map(|hive| {
@@ -48,7 +48,8 @@ pub fn installed() -> Option<PathBuf> {
         .map(|dir| dir.join("Model-Viewer"));
     dirs.chain(standard)
         .find(|dir| {
-            dir.join("Model-Viewer.exe").is_file() && dir.join("ui/ext/roblox.js").is_file()
+            dir.join("Model-Viewer.exe").is_file()
+                && (!needs_roblox || dir.join("ui/ext/roblox.js").is_file())
         })
         .map(|dir| dir.join("Model-Viewer.exe"))
 }

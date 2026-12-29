@@ -12,13 +12,17 @@ use std::collections::HashMap;
 use crate::{config, locale, log, logic}; // Used for functionality
 use eframe::egui::TextureHandle;
 
+mod appearance;
 mod audio_preview;
 mod file_list;
+mod library;
 #[cfg(windows)]
 mod model_preview;
 mod preview;
 mod settings;
+mod shortcuts;
 mod terminal;
+mod texture;
 mod updates;
 
 const VERSION: &str = env!("APP_VERSION"); // Get version for use in the title bar
@@ -113,6 +117,9 @@ impl TabViewer<'_> {
         } else if tab == "settings" {
             // This is only shown in the settings tab
 
+            appearance::ui(ui);
+            shortcuts::ui(ui);
+            ui.separator();
             self.updates.ui(ui);
             ui.heading("CACHE SOURCES");
             settings::cache_dir_management(ui, self.locale);
@@ -227,6 +234,8 @@ impl TabViewer<'_> {
                 ui.label(include_str!("../LICENSE"));
                 ui.separator();
                 ui.label(include_str!("../assets/3270-LICENSE.txt"));
+                ui.separator();
+                ui.label(include_str!("../assets/texture2ddecoder-LICENSE.txt"));
             });
             ui.heading(locale::get_message(
                 self.locale,
@@ -332,16 +341,7 @@ fn init_japanese_font(cc: &eframe::CreationContext<'_>) {
 
 pub fn gui_setup(cc: &eframe::CreationContext<'_>) {
     init_japanese_font(cc);
-    terminal::install_style(&cc.egui_ctx);
-    // Get theme from config
-    match config::get_config_string("theme")
-        .unwrap_or("dark".to_owned())
-        .as_str()
-    {
-        "dark" => cc.egui_ctx.set_theme(egui::Theme::Dark),
-        "light" => cc.egui_ctx.set_theme(egui::Theme::Light),
-        _ => (),
-    }
+    appearance::apply(&cc.egui_ctx);
 }
 
 const TABS: [&str; 8] = [
@@ -383,9 +383,19 @@ impl eframe::App for MyApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        appearance::sync(ctx);
         self.updates.tick(ctx);
         let busy = logic::task_running();
         let old = self.active;
+        if !busy {
+            if let Some(path) =
+                ctx.input(|i| i.raw.dropped_files.first().and_then(|x| x.path.clone()))
+            {
+                if let Some(tab) = self.file_list_ui.dropped(path) {
+                    self.active = tab;
+                }
+            }
+        }
         if !busy && ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt) {
             for i in 0..TABS.len() {
                 if let Some(k) = egui::Key::from_name(&(i + 1).to_string()) {

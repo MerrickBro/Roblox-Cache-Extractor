@@ -20,6 +20,7 @@ use std::{
 };
 
 struct ModelFile {
+    description: Option<String>,
     path: PathBuf,
     opened: std::cell::Cell<bool>,
 }
@@ -33,6 +34,7 @@ impl Drop for ModelFile {
 }
 enum Media {
     Audio(Clip),
+    Image(egui::TextureHandle),
     Model(ModelFile),
 }
 type Load = Result<Media, String>;
@@ -73,6 +75,8 @@ pub fn audio(category: Category) -> bool {
 pub fn setting(category: Category) -> &'static str {
     if audio(category) {
         "show_audio_preview"
+    } else if category == Category::Ktx {
+        "show_ktx_preview"
     } else {
         "show_model_preview"
     }
@@ -106,14 +110,15 @@ impl Preview {
         self.leave();
         self.visible = config::get_config_bool(setting(category)).unwrap_or(true);
         #[cfg(windows)]
-        if category == Category::Rbxm {
-            self.viewer = model_preview::installed();
+        if matches!(category, Category::Rbxm | Category::Ktx) {
+            self.viewer = model_preview::installed(category == Category::Rbxm);
         }
     }
     pub fn supported(&self, category: Category) -> bool {
-        audio(category) || (category == Category::Rbxm && self.viewer.is_some())
+        audio(category)
+            || (matches!(category, Category::Rbxm | Category::Ktx) && self.viewer.is_some())
     }
-    fn load(&mut self, asset: &AssetInfo, ctx: egui::Context) {
+    fn load(&mut self, asset: &AssetInfo, ctx: egui::Context, external: Option<PathBuf>) {
         let trigger = self.trigger;
         self.reset();
         self.trigger = trigger;
@@ -130,26 +135,53 @@ impl Preview {
                 return;
             }
             let result = (|| {
-                let bytes =
-                    logic::extract_asset_to_bytes(item.clone()).map_err(|e| e.to_string())?;
+                let bytes = if let Some(path) = external {
+                    logic::read_dropped(path, item.category).map_err(|e| e.to_string())?
+                } else {
+                    logic::extract_asset_to_bytes(item.clone()).map_err(|e| e.to_string())?
+                };
+                if item.category == Category::Images {
+                    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+                        .with_guessed_format()
+                        .map_err(|e| e.to_string())?;
+                    let mut limits = image::Limits::default();
+                    limits.max_image_width = Some(8192);
+                    limits.max_image_height = Some(8192);
+                    limits.max_alloc = Some(96 * 1024 * 1024);
+                    reader.limits(limits);
+                    let img = reader.decode().map_err(|e| e.to_string())?.into_rgba8();
+                    let size = [img.width() as usize, img.height() as usize];
+                    return Ok(Media::Image(ctx.load_texture(
+                        "dropped",
+                        egui::ColorImage::from_rgba_unmultiplied(size, &img),
+                        Default::default(),
+                    )));
+                }
                 if audio(item.category) {
                     return Clip::decode(bytes, &cancel).map(Media::Audio);
                 }
-                if !bytes.starts_with(b"<roblox!") {
-                    return Err("Invalid RBXM".into());
-                }
+                let (bytes, extension, description) = if item.category == Category::Ktx {
+                    let (glb, info) = super::texture::model(&bytes)?;
+                    (glb, "glb", Some(info))
+                } else {
+                    if !bytes.starts_with(b"<roblox!") {
+                        return Err("Invalid RBXM".into());
+                    }
+                    (bytes, "rbxm", None)
+                };
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Selection changed".into());
                 }
                 let root = logic::get_temp_dir().join("models");
                 std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
                 let path = root.join(format!(
-                    "preview-{}.rbxm",
+                    "preview-{}.{extension}",
                     SERIAL.fetch_add(1, Ordering::Relaxed)
                 ));
                 std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
                 Ok(Media::Model(ModelFile {
                     path,
+                    description,
                     opened: std::cell::Cell::new(false),
                 }))
             })();
@@ -166,8 +198,9 @@ impl Preview {
         category: Category,
         locale: &FluentBundle<Arc<FluentResource>>,
         keyboard: bool,
+        external: Option<&PathBuf>,
     ) {
-        if !self.supported(category) || !self.visible || asset.is_none() {
+        if (external.is_none() && !self.supported(category)) || !self.visible || asset.is_none() {
             if self.current.is_some() {
                 self.leave();
             }
@@ -175,7 +208,7 @@ impl Preview {
         }
         let asset = asset.unwrap();
         if self.current.as_ref() != Some(asset) {
-            self.load(asset, ui.ctx().clone());
+            self.load(asset, ui.ctx().clone(), external.cloned());
         }
         if let Some(rx) = &self.jobs {
             let loaded = match rx.try_recv() {
@@ -195,7 +228,7 @@ impl Preview {
         if audio(category)
             && keyboard
             && !ui.ctx().wants_keyboard_input()
-            && ui.input(|i| i.key_pressed(egui::Key::Space))
+            && super::shortcuts::pressed(ui, "play")
         {
             self.trigger = true;
         }
@@ -216,6 +249,10 @@ impl Preview {
                         terminal::accent(ui),
                         if audio(category) {
                             tr("preview-audio")
+                        } else if category == Category::Images {
+                            "IMAGE PREVIEW".into()
+                        } else if category == Category::Ktx {
+                            "TEXTURE PREVIEW".into()
                         } else {
                             tr("preview-model")
                         },
@@ -229,14 +266,24 @@ impl Preview {
                     None => {
                         ui.label(tr("preview-loading"));
                     }
-                    Some(Err(_)) => {
-                        ui.label(tr("preview-invalid"));
+                    Some(Err(err)) => {
+                        if category == Category::Ktx {
+                            ui.label(err);
+                        } else {
+                            ui.label(tr("preview-invalid"));
+                        }
+                    }
+                    Some(Ok(Media::Image(texture))) => {
+                        ui.add(egui::Image::new(texture).max_size(ui.available_size()));
                     }
                     Some(Ok(Media::Audio(clip))) => {
                         self.player
                             .ui(ui, clip, std::mem::take(&mut self.trigger), &tr);
                     }
                     Some(Ok(Media::Model(model))) => {
+                        if let Some(info) = &model.description {
+                            ui.label(info);
+                        }
                         let path = &model.path;
                         #[cfg(windows)]
                         {

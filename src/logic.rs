@@ -38,17 +38,13 @@ static STATUS: LazyLock<Mutex<String>> = LazyLock::new(|| {
         None,
     ))
 });
-// Asset lists are `Arc<Vec<AssetInfo>>` so the GUI can snapshot them per-frame
-// with a refcount bump instead of a deep clone; writers use `Arc::make_mut` for
-// copy-on-write (clones only when a reader holds the previous snapshot).
+// Scans publish complete snapshots so live reloads never expose a partial list.
 static FILE_LIST: LazyLock<Mutex<Arc<Vec<AssetInfo>>>> =
     LazyLock::new(|| Mutex::new(Arc::new(Vec::new())));
 static REQUEST_REPAINT: LazyLock<Mutex<bool>> = LazyLock::new(|| Mutex::new(false));
 static PROGRESS: LazyLock<Mutex<f32>> = LazyLock::new(|| Mutex::new(1.0));
 static LIST_TASK_RUNNING: LazyLock<Mutex<bool>> = LazyLock::new(|| Mutex::new(false));
 static STOP_LIST_RUNNING: LazyLock<Mutex<bool>> = LazyLock::new(|| Mutex::new(false));
-static FILTERED_FILE_LIST: LazyLock<Mutex<Arc<Vec<AssetInfo>>>> =
-    LazyLock::new(|| Mutex::new(Arc::new(Vec::new())));
 static TASK_RUNNING: LazyLock<Mutex<bool>> = LazyLock::new(|| Mutex::new(false)); // Delete/extract
 
 // CLI stuff
@@ -71,19 +67,6 @@ pub struct AssetInfo {
     pub from_sql: bool,
     pub from_rbx_storage: bool,
     pub category: Category,
-}
-
-// Define local functions
-fn update_file_list(value: AssetInfo, cli_list_mode: bool) {
-    // cli_list_mode will print out to console
-    // It is done this way so it can read files and print to console in the same stage
-    if cli_list_mode {
-        println!("{}", value.name);
-    }
-    let mut file_list = FILE_LIST.lock().unwrap();
-    // make_mut clones only if a snapshot is still being read elsewhere.
-    Arc::make_mut(&mut file_list).push(value);
-    REVISION.fetch_add(1, Ordering::Relaxed);
 }
 
 fn clear_file_list() {
@@ -150,6 +133,14 @@ fn find_header(category: Category, bytes: &[u8]) -> Result<String, String> {
 }
 
 fn extract_bytes(header: &str, bytes: Vec<u8>) -> Vec<u8> {
+    if header == "KTX" {
+        if let Some(at) = bytes
+            .windows(12)
+            .position(|v| v == b"\xabKTX 11\xbb\r\n\x1a\n" || v == b"\xabKTX 20\xbb\r\n\x1a\n")
+        {
+            return bytes[at..].to_vec();
+        }
+    }
     // Set offset depending on header
     let offset: usize = match header {
         "PNG" => 1,
@@ -257,27 +248,107 @@ pub fn clear_cache() {
 }
 
 pub fn refresh(category: Category, cli_list_mode: bool, yield_for_thread: bool) {
+    scan(category, cli_list_mode, yield_for_thread, false);
+}
+
+pub fn refresh_live(category: Category) {
+    scan(category, false, false, true);
+}
+
+// Probe directory entries, the SQLite WAL and each storage shard, not every file's contents.
+fn stamp(category: Category) -> Vec<(PathBuf, Option<SystemTime>, u64)> {
+    let mut paths =
+        vec![
+            cache_directory::get_cache_directory().join(if category == Category::Music {
+                "sounds"
+            } else {
+                "http"
+            }),
+        ];
+    if category != Category::Music {
+        if let Some(db) = sql_database::get_db_path() {
+            paths.push(format!("{db}-wal").into());
+            paths.push(db.into());
+        }
+        if let Some(dir) = rbx_storage_directory::get_rbx_storage_dir() {
+            if let Ok(entries) = fs::read_dir(&dir) {
+                paths.extend(entries.flatten().map(|entry| entry.path()));
+            }
+            paths.push(dir);
+        }
+    }
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|p| {
+            let meta = fs::metadata(&p).ok();
+            let time = meta.as_ref().and_then(|m| m.modified().ok());
+            (p, time, meta.map_or(0, |m| m.len()))
+        })
+        .collect()
+}
+
+fn scan(category: Category, cli: bool, wait: bool, live: bool) {
+    static LAST: Mutex<
+        Option<(
+            Category,
+            std::time::Instant,
+            Vec<(PathBuf, Option<SystemTime>, u64)>,
+        )>,
+    > = Mutex::new(None);
     let request = REQUEST.fetch_add(1, Ordering::SeqCst) + 1;
     *LIST_TASK_RUNNING.lock().unwrap() = true;
     *STOP_LIST_RUNNING.lock().unwrap() = true;
-    clear_file_list();
+    if !live {
+        clear_file_list();
+    }
     let handle = thread::spawn(move || {
         let _scan = SCAN.lock().unwrap();
         if request != REQUEST.load(Ordering::SeqCst) {
             return;
         }
         *STOP_LIST_RUNNING.lock().unwrap() = false;
+        let current = stamp(category);
+        if live
+            && LAST
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|(cat, time, old)| {
+                    *cat == category && time.elapsed().as_secs() < 60 && old == &current
+                })
+        {
+            if request == REQUEST.load(Ordering::SeqCst) {
+                *LIST_TASK_RUNNING.lock().unwrap() = false;
+            }
+            return;
+        }
         let locale = locale::get_locale(None);
-        clear_file_list();
-        sql_database::refresh(category, cli_list_mode, &locale);
-        cache_directory::refresh(category, cli_list_mode, &locale);
-        rbx_storage_directory::refresh(category, cli_list_mode, &locale);
+        let mut files = Vec::new();
+        sql_database::refresh(category, &mut files, &locale);
+        cache_directory::refresh(category, &mut files, &locale);
+        rbx_storage_directory::refresh(category, &mut files, &locale);
+        let mut list = FILE_LIST.lock().unwrap();
         if request == REQUEST.load(Ordering::SeqCst) {
+            if cli {
+                for asset in &files {
+                    println!("{}", asset.name);
+                }
+            }
+            *LAST.lock().unwrap() = Some((category, std::time::Instant::now(), current));
+            let changed = !live || list.as_ref() != &files;
+            if changed {
+                *list = Arc::new(files);
+            }
             *LIST_TASK_RUNNING.lock().unwrap() = false;
+            if changed {
+                REVISION.fetch_add(1, Ordering::Release);
+            }
+            drop(list);
             update_status(locale::get_message(&locale, "idling", None));
         }
     });
-    if yield_for_thread {
+    if wait {
         let _ = handle.join();
     }
 }
@@ -287,8 +358,15 @@ pub fn extract_to_file(
     destination: PathBuf,
     add_extension: bool,
 ) -> Result<PathBuf, std::io::Error> {
-    let mut destination = destination.clone(); // Get own mutable destination
+    write_export(asset, destination, add_extension, false)
+}
 
+fn write_export(
+    asset: AssetInfo,
+    mut destination: PathBuf,
+    add_extension: bool,
+    unique: bool,
+) -> std::io::Result<PathBuf> {
     let bytes = read_asset(&asset)?;
 
     let header = find_header(asset.category, &bytes);
@@ -302,6 +380,7 @@ pub fn extract_to_file(
                     "WAVEfmt " => "wav",
                     "PNG" => "png",
                     "WEBP" => "webp",
+                    "KTX" if bytes_contains(&bytes, b"\xABKTX 20\xBB") => "ktx2",
                     "KTX" => "ktx",
                     "<roblox!" => "rbxm",
                     _ => "ogg",
@@ -323,7 +402,11 @@ pub fn extract_to_file(
         }
     }
 
-    fs::write(&destination, extracted_bytes)?;
+    if unique {
+        destination = write_unique(destination, &extracted_bytes)?;
+    } else {
+        fs::write(&destination, extracted_bytes)?;
+    }
 
     if let Some(sys_modified_time) = asset.last_modified {
         let modified_time = filetime::FileTime::from_system_time(sys_modified_time);
@@ -334,6 +417,81 @@ pub fn extract_to_file(
     }
 
     Ok(destination)
+}
+
+fn write_unique(path: PathBuf, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = path
+        .extension()
+        .map_or(String::new(), |x| format!(".{}", x.to_string_lossy()));
+    for n in 0..100000 {
+        let file = if n == 0 {
+            path.clone()
+        } else {
+            path.with_file_name(format!("{stem} ({n}){extension}"))
+        };
+        match fs::File::create_new(&file) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(bytes) {
+                    drop(f);
+                    let _ = fs::remove_file(&file);
+                    return Err(e);
+                }
+                return Ok(file);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("No available export name"))
+}
+
+pub fn export_selection(destination: PathBuf, files: Vec<AssetInfo>) {
+    let mut task = TASK_RUNNING.lock().unwrap();
+    if *task || files.is_empty() {
+        return;
+    }
+    *task = true;
+    drop(task);
+    thread::spawn(move || {
+        let aliases = config::get_config_bool("use_alias").unwrap_or(true);
+        let total = files.len();
+        let mut failed = 0;
+        for (i, item) in files.into_iter().enumerate() {
+            let name = if aliases {
+                config::get_asset_alias(&item.name)
+            } else {
+                item.name.clone()
+            };
+            update_status(format!("Exporting selection  //  {} of {}", i + 1, total));
+            if let Err(e) = write_export(item, destination.join(safe_name(&name)), true, true) {
+                log_error!("Selected export failed: {e}");
+                failed += 1;
+            }
+            update_progress((i + 1) as f32 / total as f32);
+        }
+        update_status(format!(
+            "Exported {} selected  //  {failed} failed",
+            total - failed
+        ));
+        *TASK_RUNNING.lock().unwrap() = false;
+    });
+}
+
+pub fn read_dropped(path: PathBuf, category: Category) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(128 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 128 * 1024 * 1024 {
+        return Err(std::io::Error::other("File too large"));
+    }
+    Ok(match find_header(category, &bytes) {
+        Ok(h) => extract_bytes(&h, bytes),
+        Err(_) => bytes,
+    })
 }
 
 pub fn extract_asset_to_bytes(asset: AssetInfo) -> Result<Vec<u8>, std::io::Error> {
@@ -394,7 +552,12 @@ fn start_export(destination: PathBuf, category: Option<Category>, wait: bool, us
                     Some(&args),
                 ));
                 update_progress((i + 1) as f32 / files.len() as f32);
-                match extract_to_file(entry.clone(), destination.join(safe_name(&name)), true) {
+                match write_export(
+                    entry.clone(),
+                    destination.join(safe_name(&name)),
+                    true,
+                    true,
+                ) {
                     Ok(_) => count += 1,
                     Err(e) => {
                         errors += 1;
@@ -527,26 +690,6 @@ pub fn copy_assets(asset_a: AssetInfo, asset_b: AssetInfo) {
     }
 }
 
-pub fn filter_file_list(query: String) {
-    let query_lower = query.to_lowercase();
-    let file_list = get_file_list(); // Snapshot (Arc refcount bump)
-
-    // Match case-insensitively on name and alias; collect once and assign under
-    // a single lock rather than locking per match.
-    let filtered: Vec<AssetInfo> = file_list
-        .iter()
-        .filter(|file| {
-            file.name.to_lowercase().contains(&query_lower)
-                || config::get_asset_alias(&file.name)
-                    .to_lowercase()
-                    .contains(&query_lower)
-        })
-        .cloned()
-        .collect();
-
-    *FILTERED_FILE_LIST.lock().unwrap() = Arc::new(filtered);
-}
-
 pub fn create_asset_info(asset: &str, category: Category) -> AssetInfo {
     if let Some(info) = sql_database::create_asset_info(asset, category) {
         return info;
@@ -645,10 +788,6 @@ pub fn get_file_list() -> Arc<Vec<AssetInfo>> {
     FILE_LIST.lock().unwrap().clone()
 }
 
-pub fn get_filtered_file_list() -> Arc<Vec<AssetInfo>> {
-    FILTERED_FILE_LIST.lock().unwrap().clone()
-}
-
 pub fn get_status() -> String {
     STATUS.lock().unwrap().clone()
 }
@@ -676,36 +815,31 @@ mod tests {
         }
     }
 
-    // A snapshot from get_file_list() must stay stable after later writes (the
-    // copy-on-write guarantee the GUI relies on), and filter_file_list must
-    // produce the matching subset. Kept in one test to avoid racing other tests
-    // over the global list.
     #[test]
-    fn test_file_list_arc_snapshot_and_filter() {
-        clear_file_list();
-        update_file_list(dummy_asset("apple"), false);
+    fn selected_export_preserves_collisions() {
+        let folder = std::env::temp_dir().join(format!(
+            "roexport-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&folder).unwrap();
+        let original = write_unique(folder.join("asset.png"), b"old").unwrap();
+        let second = write_unique(original.clone(), b"new").unwrap();
+        assert_eq!(fs::read(&original).unwrap(), b"old");
+        assert_eq!(fs::read(&second).unwrap(), b"new");
+        fs::remove_file(original).unwrap();
+        fs::remove_file(second).unwrap();
+        fs::remove_dir(folder).unwrap();
+    }
 
-        // Take a snapshot, then mutate the live list.
+    #[test]
+    fn test_file_list_arc_snapshot() {
+        *FILE_LIST.lock().unwrap() = Arc::new(vec![dummy_asset("apple")]);
         let snapshot = get_file_list();
-        assert_eq!(snapshot.len(), 1);
-        update_file_list(dummy_asset("banana"), false);
-
-        // The snapshot is unchanged; the live list reflects the new push.
-        assert_eq!(snapshot.len(), 1, "snapshot must not see later writes");
+        *FILE_LIST.lock().unwrap() = Arc::new(vec![dummy_asset("banana")]);
         assert_eq!(snapshot[0].name, "apple");
-        let live = get_file_list();
-        assert_eq!(live.len(), 2);
-        // The write should have copied-on-write to a fresh allocation.
-        assert!(!Arc::ptr_eq(&snapshot, &live));
-
-        // Filtering matches on the asset name (case-insensitive).
-        filter_file_list("APP".to_owned());
-        let filtered = get_filtered_file_list();
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].name, "apple");
-
+        assert_eq!(get_file_list()[0].name, "banana");
         clear_file_list();
-        assert_eq!(get_file_list().len(), 0);
     }
 
     #[test]

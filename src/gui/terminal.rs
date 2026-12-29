@@ -7,11 +7,7 @@ const EDGE: C = C::from_rgb(68, 97, 115);
 const PALE: C = C::from_rgb(163, 184, 202);
 const BLACK: C = C::from_rgb(3, 8, 13);
 pub fn accent(ui: &Ui) -> C {
-    if ui.visuals().dark_mode {
-        MINT
-    } else {
-        C::from_rgb(0, 93, 76)
-    }
+    ui.visuals().selection.stroke.color
 }
 pub fn muted(ui: &Ui) -> C {
     if ui.visuals().dark_mode {
@@ -40,7 +36,8 @@ pub fn install_fonts(cc: &eframe::CreationContext<'_>, mut font: FontDefinitions
     }
     cc.egui_ctx.set_fonts(font);
 }
-pub fn install_style(ctx: &Context) {
+pub fn install_style(ctx: &Context, accent: &str) {
+    ctx.data_mut(|d| d.insert_temp(Id::new("accent"), accent.to_owned()));
     for theme in [Theme::Dark, Theme::Light] {
         ctx.style_mut_of(theme, |s| {
             s.spacing.item_spacing = vec2(8., 8.);
@@ -65,7 +62,14 @@ pub fn install_style(ctx: &Context) {
             } else {
                 C::from_rgb(122, 144, 158)
             };
-            let highlight = if dark { MINT } else { C::from_rgb(0, 90, 66) };
+            let highlight = match (accent, dark) {
+                ("blue", true) => C::from_rgb(120, 201, 255),
+                ("blue", false) => C::from_rgb(0, 79, 145),
+                ("amber", true) => C::from_rgb(255, 200, 114),
+                ("amber", false) => C::from_rgb(139, 68, 0),
+                (_, true) => MINT,
+                _ => C::from_rgb(0, 93, 76),
+            };
             let selected = if dark {
                 C::from_rgb(22, 56, 62)
             } else {
@@ -77,9 +81,10 @@ pub fn install_style(ctx: &Context) {
                 v.extreme_bg_color = C::BLACK;
                 v.text_edit_bg_color = Some(C::BLACK);
                 v.faint_bg_color = C::from_rgb(12, 22, 32);
-                v.hyperlink_color = MINT;
+
                 v.weak_text_color = Some(PALE);
             }
+            v.hyperlink_color = highlight;
             v.selection.bg_fill = selected;
             v.selection.stroke = Stroke::new(1.0_f32, highlight);
             for (n, w) in [

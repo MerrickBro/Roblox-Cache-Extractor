@@ -1,4 +1,4 @@
-use super::{preview, terminal};
+use super::{library::Library, preview, shortcuts, terminal};
 use crate::{
     config, gui, locale,
     logic::{self, AssetInfo},
@@ -136,7 +136,7 @@ fn toggle_swap(
     }
 }
 
-fn extract_file_button(asset: logic::AssetInfo) {
+pub(super) fn extract_file_button(asset: logic::AssetInfo) {
     let alias = config::get_asset_alias(&asset.name);
     if let Some(destination) = config::export_dialog()
         .set_filename(&logic::safe_name(&alias))
@@ -282,7 +282,7 @@ fn format_size(bytes: u64) -> String {
         format!("{n:.1} {}", units[i])
     }
 }
-fn source(a: &AssetInfo) -> &'static str {
+pub(super) fn source(a: &AssetInfo) -> &'static str {
     if a.from_sql {
         "DATABASE"
     } else if a.from_rbx_storage {
@@ -293,8 +293,19 @@ fn source(a: &AssetInfo) -> &'static str {
         "HTTP"
     }
 }
+fn modified(a: &AssetInfo) -> String {
+    a.last_modified
+        .map(|time| {
+            chrono::DateTime::<chrono::Local>::from(time)
+                .format("%y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "--".into())
+}
 pub struct FileListUi {
     pub preview: preview::Preview,
+    library: Library,
+    dropped: Option<(std::path::PathBuf, AssetInfo)>,
     selected: Option<usize>, // Used for storing selected state to retain keyboard navigation as seen in the tkinter version
     current_tab: Option<String>, // Allows for detecting when the user changes tabs to refresh automatically
     renaming: bool,
@@ -338,6 +349,18 @@ impl FileListUi {
         asset: Option<AssetInfo>,
     ) {
         if let Some(asset) = asset.clone() {
+            if ui.button("Toggle favorite").clicked() {
+                self.library.favorite();
+                self.asset_context_menu_open = None;
+            }
+            if self.library.marked.len() > 1
+                && ui
+                    .button(format!("Export selected ({})", self.library.marked.len()))
+                    .clicked()
+            {
+                self.library.export();
+                self.asset_context_menu_open = None;
+            }
             if ui
                 .button(locale::get_message(&self.locale, "button-open", None))
                 .clicked()
@@ -482,18 +505,25 @@ impl FileListUi {
 
         // Handle the click/double click
         let response = response.on_hover_text(format!(
-            "{}\n{}",
+            "{}\n{}\n{}  //  {}  //  {}",
             config::get_asset_alias(&asset.name),
-            asset.name
+            asset.name,
+            source(&asset),
+            format_size(asset._size),
+            modified(&asset)
         ));
         if response.clicked() || response.secondary_clicked() {
             response.ctx.request_repaint();
         }
         if response.clicked() && !self.renaming {
-            self.selected = Some(i);
+            let m = response.ctx.input(|i| i.modifiers);
+            self.library.select(i, m.ctrl, m.shift, &mut self.selected);
         }
 
         if response.secondary_clicked() {
+            if !self.library.marked.contains(&i) {
+                self.library.select(i, false, false, &mut self.selected);
+            }
             self.selected = Some(i);
             self.asset_context_menu_open = Some(i);
         }
@@ -506,7 +536,12 @@ impl FileListUi {
             }
         }
 
-        if response.double_clicked() && !logic::task_running() {
+        if response.double_clicked()
+            && !response
+                .ctx
+                .input(|i| i.modifiers.ctrl || i.modifiers.shift)
+            && !logic::task_running()
+        {
             if preview::audio(asset.category)
                 && self.preview.visible
                 && !self.copying
@@ -532,8 +567,105 @@ impl FileListUi {
         (background_colour, text_colour)
     }
 
+    pub fn dropped(&mut self, path: std::path::PathBuf) -> Option<usize> {
+        let name = path.file_name()?.to_string_lossy().to_string();
+        let mut target = 2;
+        self.dropped = None;
+        if path.is_dir() && name.eq_ignore_ascii_case("rbx-storage") {
+            config::set_config_value(
+                "rbx_storage_directory",
+                path.to_string_lossy().as_ref().into(),
+            );
+            logic::rbx_storage_directory::set_rbx_storage_dir(Some(path));
+        } else if path.is_dir() {
+            let folder = if matches!(name.to_lowercase().as_str(), "http" | "sounds") {
+                if name.eq_ignore_ascii_case("sounds") {
+                    target = 0;
+                }
+                path.parent()?.to_path_buf()
+            } else {
+                path
+            };
+            if !folder.join("http").is_dir() && !folder.join("sounds").is_dir() {
+                logic::update_status(
+                    "Drop a Roblox cache folder, http, sounds, rbx-storage or a cached file."
+                        .into(),
+                );
+                return None;
+            }
+            if !folder.join("http").is_dir() {
+                target = 0;
+            }
+            config::set_config_value("cache_directory", folder.to_string_lossy().as_ref().into());
+            logic::cache_directory::set_cache_directory(folder);
+        } else if path.is_file() {
+            use std::io::Read;
+            let mut bytes = [0; 2048];
+            let n = std::fs::File::open(&path)
+                .and_then(|mut f| f.read(&mut bytes))
+                .ok()?;
+            let kind = if bytes.starts_with(b"ID3")
+                || (bytes[0] == 255
+                    && bytes[1] & 0xe0 == 0xe0
+                    && name.to_lowercase().ends_with(".mp3"))
+            {
+                logic::Category::Sounds
+            } else {
+                logic::determine_category(&bytes[..n])
+            };
+            target = match kind {
+                logic::Category::Sounds | logic::Category::Music => {
+                    if path.parent()?.ends_with("sounds") {
+                        0
+                    } else {
+                        1
+                    }
+                }
+                logic::Category::Images => 2,
+                logic::Category::Rbxm => 3,
+                logic::Category::Ktx => 4,
+                _ => {
+                    logic::update_status(
+                        "Unsupported file. Drop a cached image, sound, model or texture.".into(),
+                    );
+                    return None;
+                }
+            };
+            let meta = path.metadata().ok()?;
+            if meta.len() > 128 * 1024 * 1024 {
+                logic::update_status("Dropped files are limited to 128 MB.".into());
+                return None;
+            }
+            let category = if target == 0 {
+                logic::Category::Music
+            } else {
+                kind
+            };
+            self.dropped = Some((
+                path,
+                AssetInfo {
+                    name,
+                    category,
+                    _size: meta.len(),
+                    last_modified: meta.modified().ok(),
+                    from_file: false,
+                    from_sql: false,
+                    from_rbx_storage: false,
+                },
+            ));
+            self.invalidate();
+            return Some(target);
+        } else {
+            return None;
+        }
+        self.invalidate();
+        config::set_config_value("search", "".into());
+        self.search_query.clear();
+        Some(target)
+    }
     pub fn invalidate(&mut self) {
         self.preview.leave();
+        self.library.reset();
         self.current_tab = None;
         self.filtered_revision = None;
         self.selected = None;
@@ -550,6 +682,45 @@ impl FileListUi {
             _ => logic::Category::All,
         };
 
+        if self
+            .dropped
+            .as_ref()
+            .is_some_and(|(_, a)| a.category != category)
+        {
+            self.dropped = None;
+        }
+        if let Some((path, item)) = &self.dropped {
+            if self.current_tab.is_none() {
+                self.preview.enter(category);
+                self.preview.visible = true;
+                self.current_tab = Some(tab);
+            }
+            let close = ui
+                .horizontal(|ui| {
+                    let close = ui.button("BACK TO CACHE").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    ui.colored_label(terminal::accent(ui), "DROPPED FILE");
+                    ui.label(format_size(item._size));
+                    close
+                })
+                .inner;
+            if close {
+                self.dropped = None;
+                self.invalidate();
+                ui.ctx().request_repaint();
+                return;
+            }
+            if self.preview.supported(category) || category == logic::Category::Images {
+                self.preview
+                    .panel(ui, Some(item), category, &self.locale, true, Some(path));
+            } else {
+                ui.label("Install Model-Viewer to preview this file. RBXM also needs its Roblox expansion.");
+            }
+            ui.heading(&item.name);
+            ui.label(path.to_string_lossy().as_ref());
+            ui.label("Local preview only. Drop another file or press Esc to return to the cache.");
+            return;
+        }
         if self.current_tab.as_ref() != Some(&tab) {
             self.invalidate();
             self.current_tab = Some(tab.clone());
@@ -557,7 +728,7 @@ impl FileListUi {
             logic::refresh(category, false, false);
         }
         let mut focus_search_box = false;
-        let mut refresh = ui.input(|i| i.key_pressed(egui::Key::F5));
+        let mut refresh = false;
         let mut changed = false;
         let mut typing = false;
         let mut previews = category == logic::Category::Images
@@ -578,9 +749,15 @@ impl FileListUi {
                     .id(egui::Id::new("asset-filter"))
                     .margin(egui::Margin::symmetric(9, 6))
                     .desired_width(width)
-                    .hint_text("File name or alias   [Ctrl+F]"),
+                    .hint_text(format!(
+                        "File name or alias   [{}]",
+                        shortcuts::label("find")
+                    )),
             );
-            if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::F)) {
+            if !self.renaming
+                && (!response.has_focus() || shortcuts::label("find") == "Ctrl+F")
+                && shortcuts::pressed(ui, "find")
+            {
                 response.request_focus();
             }
             typing = response.has_focus() || response.lost_focus();
@@ -595,7 +772,7 @@ impl FileListUi {
             }
             if ui
                 .add_enabled(!busy, egui::Button::new("REFRESH"))
-                .on_hover_text("F5")
+                .on_hover_text(shortcuts::label("refresh"))
                 .clicked()
             {
                 refresh = true;
@@ -619,7 +796,13 @@ impl FileListUi {
                 config::set_config_value("display_image_preview", previews.into());
             }
         });
-        if refresh && !busy {
+        if !busy
+            && (refresh
+                || (!self.renaming
+                    && (!typing || shortcuts::label("refresh").starts_with("F"))
+                    && shortcuts::pressed(ui, "refresh")))
+        {
+            self.library.clear();
             self.selected = None;
             self.renaming = false;
             self.preview.reset();
@@ -627,26 +810,37 @@ impl FileListUi {
             logic::refresh(category, false, false);
         }
         if changed {
+            self.library.clear();
             self.selected = None;
             self.renaming = false;
             self.asset_context_menu_open = None;
             self.filtered_revision = None;
             config::set_config_value("search", self.search_query.clone().into());
         }
-        // Track the scan, including when the last match arrives after the search was restored.
+        let scanning = logic::get_list_task_running();
+        let keys = !busy && !typing && !self.renaming;
+        let can_watch = !busy
+            && !self.renaming
+            && !self.swapping
+            && !self.copying
+            && !egui::Popup::is_any_open(ui.ctx());
+        ui.add_enabled_ui(!busy, |ui| {
+            self.library
+                .controls(ui, category, &mut self.selected, can_watch, keys)
+        });
         let revision = logic::revision();
         let all = logic::get_file_list();
         let total = all.len();
-        let file_list = if self.search_query.is_empty() {
-            all
-        } else {
-            if self.filtered_revision != Some(revision) {
-                logic::filter_file_list(self.search_query.clone());
-                self.filtered_revision = Some(revision);
-            }
-            logic::get_filtered_file_list()
-        };
-        let scanning = logic::get_list_task_running();
+        if self.library.rebuild(
+            &all,
+            &self.search_query,
+            self.filtered_revision != Some(revision),
+            &mut self.selected,
+        ) {
+            self.filtered_revision = Some(revision);
+            self.asset_context_menu_open = None;
+        }
+        let file_list = self.library.files.clone();
         let num = file_list.len();
         if self.selected.is_some_and(|i| i >= num) {
             self.selected = None;
@@ -658,7 +852,7 @@ impl FileListUi {
         ui.horizontal(|ui| {
             ui.colored_label(
                 terminal::accent(ui),
-                if self.search_query.is_empty() {
+                if num == total {
                     if total == 1 {
                         preview::phrase(&self.locale, "single-file")
                     } else {
@@ -672,9 +866,10 @@ impl FileListUi {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_enabled_ui(!busy && !scanning && total > 0, |ui| {
                         if terminal::button(ui, &format!("EXTRACT ALL ({total})"), true)
-                            .on_hover_text(
-                                "F3  //  Extract this entire category, including hidden files",
-                            )
+                            .on_hover_text(format!(
+                                "{}  //  Extract this entire category, including hidden files",
+                                shortcuts::label("all")
+                            ))
                             .clicked()
                         {
                             extract_type = true;
@@ -683,14 +878,16 @@ impl FileListUi {
                     if ui
                         .add_enabled(
                             !busy && selected.is_some(),
-                            egui::Button::new("EXTRACT FILE"),
+                            egui::Button::new(if self.library.marked.len() > 1 {
+                                format!("EXPORT ({})", self.library.marked.len())
+                            } else {
+                                "EXTRACT FILE".into()
+                            }),
                         )
-                        .on_hover_text("Ctrl + E")
+                        .on_hover_text(shortcuts::label("export"))
                         .clicked()
                     {
-                        if let Some(asset) = selected.clone() {
-                            extract_file_button(asset);
-                        }
+                        self.library.export();
                     }
                     ui.menu_button("ACTIONS", |ui| {
                         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -707,10 +904,11 @@ impl FileListUi {
         });
         if extract_type
             || (!typing
+                && !self.renaming
                 && !busy
                 && !scanning
                 && total > 0
-                && ui.input(|i| i.key_pressed(egui::Key::F3)))
+                && shortcuts::pressed(ui, "all"))
         {
             extract_all_of_type(category, &self.locale);
         }
@@ -752,9 +950,9 @@ impl FileListUi {
             });
             return;
         }
-        if !typing && !busy {
+        if !typing && !busy && !self.renaming {
             // Handle key shortcuts here
-            if ui.input(|i| i.key_pressed(egui::Key::F2)) {
+            if shortcuts::pressed(ui, "rename") {
                 // Rename hotkey (F2)
                 self.renaming = self.selected.is_some() && !self.renaming;
             }
@@ -767,13 +965,8 @@ impl FileListUi {
                     self.swapping_asset = None;
                 }
             }
-            if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::E)) {
-                // Ctrl+E (Extract)
-                if let Some(selected) = self.selected {
-                    if let Some(asset) = file_list.get(selected) {
-                        extract_file_button(asset.clone());
-                    }
-                }
+            if shortcuts::pressed(ui, "export") {
+                self.library.export();
             }
 
             // Shortcuts to deactivate during text entry
@@ -804,7 +997,12 @@ impl FileListUi {
                 if let Some(selected) = self.selected {
                     if selected > 0 {
                         // Check if it is larger than 0 otherwise it'll attempt to select non-existant labels
-                        self.selected = Some(selected - 1);
+                        self.library.select(
+                            selected - 1,
+                            false,
+                            ui.input(|i| i.modifiers.shift),
+                            &mut self.selected,
+                        );
                         scroll_to = Some(selected - 1); // This is also set to the same number, allowing for auto scrolling
                     }
                 } else {
@@ -817,7 +1015,12 @@ impl FileListUi {
                 if let Some(selected) = self.selected {
                     if selected < file_list.len() - 1 {
                         // Stop it from overflowing otherwise it'll attempt to select non-existant labels
-                        self.selected = Some(selected + 1);
+                        self.library.select(
+                            selected + 1,
+                            false,
+                            ui.input(|i| i.modifiers.shift),
+                            &mut self.selected,
+                        );
                         scroll_to = Some(selected + 1); // This is also set to the same number, allowing for auto scrolling
                     }
                 } else {
@@ -879,9 +1082,10 @@ impl FileListUi {
             category,
             &self.locale,
             !typing && !self.renaming && !self.copying && !self.swapping,
+            None,
         );
         let narrow = ui.available_width() < 804.;
-        let source_x = if narrow { 0.50 } else { 0.57 };
+        let source_x = if narrow { 0.50 } else { 0.46 };
         let hide_source = ui.available_width() < 508.;
         let display_image_preview = previews;
         let tile = config::get_config_u64("image_preview_size")
@@ -899,28 +1103,58 @@ impl FileListUi {
         if !previews {
             let (r, _) =
                 ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.), egui::Sense::hover());
-            let draw = |x: f32, text: &str| {
-                ui.painter().text(
+            let mut draw = |x: f32, text: &str, sorts: (&str, &str), align: egui::Align2| {
+                let active = self.library.order_is(sorts);
+                let rect = ui.painter().text(
                     egui::pos2(x, r.center().y),
-                    egui::Align2::LEFT_CENTER,
+                    align,
                     text,
                     egui::TextStyle::Button.resolve(ui.style()),
-                    terminal::muted(ui),
+                    if active {
+                        terminal::accent(ui)
+                    } else {
+                        terminal::muted(ui)
+                    },
                 );
+                let response = ui
+                    .interact(
+                        rect.expand(2.),
+                        ui.id().with(("sort", text)),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("Sort by {}", text.to_lowercase()));
+                if response.clicked() {
+                    self.library.toggle_sort(sorts);
+                }
             };
-            draw(r.left() + 9., "FILE NAME  /  ALIAS");
+            draw(
+                r.left() + 9.,
+                "FILE NAME  /  ALIAS",
+                ("Name A-Z", "Name Z-A"),
+                egui::Align2::LEFT_CENTER,
+            );
             if !hide_source {
-                draw(r.left() + r.width() * source_x, "SOURCE");
+                draw(
+                    r.left() + r.width() * source_x,
+                    "SOURCE",
+                    ("Source", "Source"),
+                    egui::Align2::LEFT_CENTER,
+                );
             }
             if !narrow {
-                draw(r.left() + r.width() * 0.74, "TYPE");
+                draw(
+                    r.left() + r.width() * 0.635,
+                    "MODIFIED",
+                    ("Newest", "Oldest"),
+                    egui::Align2::LEFT_CENTER,
+                );
             }
-            ui.painter().text(
-                egui::pos2(r.right() - 16., r.center().y),
-                egui::Align2::RIGHT_CENTER,
+            draw(
+                r.right() - 16.,
                 "SIZE",
-                egui::TextStyle::Button.resolve(ui.style()),
-                terminal::muted(ui),
+                ("Largest", "Smallest"),
+                egui::Align2::RIGHT_CENTER,
             );
         }
         terminal::rule(ui);
@@ -940,15 +1174,15 @@ impl FileListUi {
 
                                     let is_selected = if none_selected {
                                         // Selecting the very first causes some issues
-                                        self.selected = Some(i); // If there is none selected, Set selected and return true
+                                        self.library.select(i, false, false, &mut self.selected); // If there is none selected, Set selected and return true
                                         none_selected = false; // Will select everything if this is not set to false immediately
                                         true
                                     } else {
-                                        self.selected == Some(i) // Check if this current one is selected
+                                        self.library.marked.contains(&i) // Check if this current one is selected
                                     };
 
                                     // Draw the text
-                                    if is_selected && self.renaming {
+                                    if self.selected == Some(i) && self.renaming {
                                         self.handle_text_edit(ui, &alias, file_name);
                                     // Allow user to edit
                                     } else {
@@ -1021,7 +1255,7 @@ impl FileListUi {
                                             egui::StrokeKind::Inside,
                                         );
                                         let mut job = egui::text::LayoutJob::simple_singleline(
-                                            alias,
+                                            self.library.caption(asset, alias),
                                             egui::FontId::monospace(16.),
                                             colours.1,
                                         );
@@ -1048,10 +1282,10 @@ impl FileListUi {
                                 none_selected = false;
                                 true
                             } else {
-                                self.selected == Some(i)
+                                self.library.marked.contains(&i)
                             };
 
-                            if is_selected && self.renaming {
+                            if self.selected == Some(i) && self.renaming {
                                 self.handle_text_edit(ui, &alias, &asset.name);
                             } else {
                                 let full_width = ui.available_width();
@@ -1099,7 +1333,7 @@ impl FileListUi {
                                     .text(
                                         egui::pos2(rect.left() + 9., y),
                                         egui::Align2::LEFT_CENTER,
-                                        alias,
+                                        self.library.caption(asset, alias),
                                         font.clone(),
                                         text_colour,
                                     );
@@ -1117,18 +1351,10 @@ impl FileListUi {
                                     );
                                 }
                                 if !narrow {
-                                    let kind = match asset.category {
-                                        logic::Category::Images => "IMAGE",
-                                        logic::Category::Rbxm => "RBXM",
-                                        logic::Category::Ktx => "KTX",
-                                        logic::Category::Music => "MUSIC",
-                                        logic::Category::Sounds => "SOUND",
-                                        _ => "FILE",
-                                    };
                                     paint(
-                                        pos(0.74),
+                                        pos(0.635),
                                         egui::Align2::LEFT_CENTER,
-                                        kind,
+                                        &modified(asset),
                                         terminal::accent(ui),
                                     );
                                 }
@@ -1152,6 +1378,7 @@ impl FileListUi {
         }
         if !navigation_accepted && scroll_to.is_some() {
             // If the keyboard navigation wasn't accepted and there is keyboard navigation then...
+            self.library.clear();
             self.selected = None; // Set the selected to none, so it selects something on-screen
         }
     }
@@ -1161,6 +1388,8 @@ impl Default for FileListUi {
     fn default() -> Self {
         Self {
             preview: Default::default(),
+            library: Default::default(),
+            dropped: None,
             selected: None,
             current_tab: None,
             renaming: false,

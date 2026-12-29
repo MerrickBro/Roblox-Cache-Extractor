@@ -180,7 +180,7 @@ pub fn clear_cache(locale: &FluentBundle<Arc<FluentResource>>) {
 
 pub fn refresh(
     category: logic::Category,
-    cli_list_mode: bool,
+    results: &mut Vec<logic::AssetInfo>,
     locale: &FluentBundle<Arc<FluentResource>>,
 ) {
     if category == logic::Category::Music {
@@ -247,7 +247,7 @@ pub fn refresh(
                 match result {
                     Ok(entries) => {
                         for entry in entries.flatten() {
-                            logic::update_file_list(entry, cli_list_mode);
+                            results.push(entry);
                         }
                     }
                     Err(e) => log_error!("{}", e),

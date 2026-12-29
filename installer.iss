@@ -1,7 +1,7 @@
 #define Product "Merrick's RoExtract"
 #define Program "Merrick's RoExtract.exe"
 #ifndef Version
-#define Version "1.0.8"
+#define Version "1.0.10"
 #endif
 
 [Setup]
@@ -50,6 +50,8 @@ Name: "desktop"; Description: "Add a desktop shortcut"
 Source: "target\release\RoExtract.exe"; DestName: "{#Program}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "LICENSE"; DestName: "RoExtract-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "assets\3270-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+Source: "assets\texture2ddecoder-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\{#Product}"; Filename: "{app}\{#Program}"; WorkingDir: "{app}"; IconFilename: "{app}\{#Program}"; Tasks: startmenu

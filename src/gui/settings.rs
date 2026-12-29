@@ -45,7 +45,7 @@ pub fn actions(ui: &mut egui::Ui, locale: &FluentBundle<Arc<FluentResource>>) {
     if ui
         .button(locale::get_message(locale, "button-extract-all", None))
         .clicked()
-        || ui.input(|i| i.key_pressed(egui::Key::F3))
+        || super::shortcuts::pressed(ui, "all")
     {
         let mut no = logic::get_list_task_running();
 
@@ -219,13 +219,6 @@ pub fn sql_db_management(ui: &mut egui::Ui, locale: &FluentBundle<Arc<FluentReso
 pub fn behavior(ui: &mut egui::Ui, locale: &FluentBundle<Arc<FluentResource>>) {
     ui.separator();
     ui.heading(locale::get_message(locale, "behavior", None));
-
-    egui::widgets::global_theme_preference_buttons(ui);
-    match ui.ctx().options(|opt| opt.theme_preference) {
-        egui::ThemePreference::Dark => config::set_config_value("theme", "dark".into()),
-        egui::ThemePreference::Light => config::set_config_value("theme", "light".into()),
-        egui::ThemePreference::System => config::set_config_value("theme", "system".into()),
-    }
 
     ui.label(locale::get_message(locale, "use-alias-description", None));
 

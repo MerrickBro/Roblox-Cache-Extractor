@@ -76,7 +76,7 @@ fn create_asset_info(hash: String, path: &PathBuf, category: logic::Category) ->
 
 pub fn refresh(
     category: logic::Category,
-    cli_list_mode: bool,
+    results: &mut Vec<logic::AssetInfo>,
     locale: &FluentBundle<Arc<FluentResource>>,
 ) {
     if category == logic::Category::Music {
@@ -161,7 +161,7 @@ pub fn refresh(
                         category
                     };
                     let asset_info = create_asset_info(hash.clone(), &path, detected_category);
-                    logic::update_file_list(asset_info, cli_list_mode);
+                    results.push(asset_info);
                     break;
                 }
             }

@@ -84,7 +84,7 @@ pub fn set_asset_alias(asset: &str, value: &str) {
     config.changed = Some(Instant::now());
 }
 
-fn write(path: &Path, data: &Value) -> io::Result<()> {
+pub fn write(path: &Path, data: &Value) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -152,4 +152,8 @@ mod tests {
         );
         fs::remove_file(file).unwrap();
     }
+}
+
+pub fn get_favorites() -> std::collections::HashSet<String> {
+    serde_json::from_value(CONFIG.lock().unwrap().data["favorites"].clone()).unwrap_or_default()
 }
